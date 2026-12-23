@@ -27,7 +27,7 @@ import de.yaacc.sendspin.session.PlayerMessages;
 import de.yaacc.sendspin.client.DisplayRoles;
 import de.yaacc.sendspin.client.PlayerSession;
 import de.yaacc.sendspin.secure.Identity;
-import de.yaacc.util.YaaccLogger;
+import de.yaacc.logging.LibLog;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -265,7 +265,7 @@ public final class SendspinPlayerHost {
         }
         if (!local) {
             // listed in the hello only if the server takes audio from a source; a server that keeps one connection per client has this one
-            entry.session.enableSource(de.yaacc.sendspin.SendspinControllers.SOURCE_RATE);
+            entry.session.enableSource(de.yaacc.sendspin.client.ControllerSession.SOURCE_RATE);
         }
         synchronized (lock) {
             if (closed || entries.size() >= MAX_SESSIONS) {
@@ -624,7 +624,7 @@ public final class SendspinPlayerHost {
             try {
                 old.close();
             } catch (RuntimeException e) {
-                YaaccLogger.d(getClass().getName(), "engine close: " + e.getClass().getSimpleName());
+                LibLog.d(getClass().getName(), "engine close: " + e.getClass().getSimpleName());
             }
         }
     }

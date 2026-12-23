@@ -1,0 +1,32 @@
+plugins {
+    id 'com.android.library'
+}
+
+android {
+    namespace 'de.yaacc.multiroom.lib'
+    compileSdk 35
+    defaultConfig {
+        minSdk 19
+        multiDexEnabled true
+    }
+    compileOptions {
+        // the old Java language level of the oldest supported devices; the new library classes (java.util.function, Base64, ...) come from core library desugaring in the app
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+        coreLibraryDesugaringEnabled true
+    }
+    lint {
+        abortOnError true
+        warningsAsErrors false
+        checkDependencies false
+    }
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250517'
+}

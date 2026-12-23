@@ -70,7 +70,7 @@ public class OggFrameDecoderTest {
     }
 
     private static byte[] page(int sequence, byte[]... packets) {
-        return de.yaacc.snapcast.protocol.OggPagesForClientTests.page(sequence, packets);
+        return OggPages.page(sequence == 0 ? OggPages.BOS : 0, 5, sequence, packets);
     }
 
     @Test

@@ -36,7 +36,7 @@ import de.yaacc.sendspin.session.SendspinMessages;
 import de.yaacc.sendspin.session.SourceMessages;
 import de.yaacc.sendspin.session.VisualizerMessages;
 import de.yaacc.sendspin.session.WsConnection;
-import de.yaacc.util.YaaccLogger;
+import de.yaacc.logging.LibLog;
 
 import java.io.IOException;
 import java.net.SocketTimeoutException;
@@ -455,17 +455,17 @@ public final class PlayerSession {
                 end(closing ? EndReason.CLOSED_BY_APP : EndReason.SERVER_CLOSED);
             }
         } catch (ProtocolException | WsConnection.ViolationException | NoiseException e) {
-            YaaccLogger.d(getClass().getName(), "protocol error: " + e.getMessage());
+            LibLog.d(getClass().getName(), "protocol error: " + e.getMessage());
             fail(EndReason.PROTOCOL_ERROR);
         } catch (IOException e) {
             if (closing) {
                 end(EndReason.CLOSED_BY_APP);
             } else {
-                YaaccLogger.d(getClass().getName(), "connection failed: " + e.getClass().getSimpleName());
+                LibLog.d(getClass().getName(), "connection failed: " + e.getClass().getSimpleName());
                 fail(EndReason.FAILED);
             }
         } catch (RuntimeException e) {
-            YaaccLogger.d(getClass().getName(), "unexpected failure: " + e.getClass().getSimpleName());
+            LibLog.d(getClass().getName(), "unexpected failure: " + e.getClass().getSimpleName());
             fail(EndReason.FAILED);
         } finally {
             endStream();

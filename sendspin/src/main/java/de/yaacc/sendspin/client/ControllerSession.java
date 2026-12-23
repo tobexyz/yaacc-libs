@@ -36,7 +36,7 @@ import de.yaacc.sendspin.session.SecureChannel;
 import de.yaacc.sendspin.session.SourceMessages;
 import de.yaacc.sendspin.session.SendspinMessages;
 import de.yaacc.sendspin.session.WsConnection;
-import de.yaacc.util.YaaccLogger;
+import de.yaacc.logging.LibLog;
 
 import java.io.IOException;
 import java.net.SocketTimeoutException;
@@ -77,6 +77,8 @@ public final class ControllerSession implements ServerControl {
         void onChanged(ControllerSession session);
     }
 
+    /** The sample rate of the source role (16 bit stereo) when the player offers it. */
+    public static final int SOURCE_RATE = 48000;
     private static final long IDLE_LIMIT_MILLIS = 60_000L;
     private static final String PRODUCT_NAME = "YAACC";
     /** The one artwork channel this client asks for: the album image, JPEG, a square the server scales to fit and pads with black. */
@@ -491,7 +493,7 @@ public final class ControllerSession implements ServerControl {
                 end(closing ? EndReason.CLOSED_BY_APP : EndReason.SERVER_CLOSED);
             }
         } catch (ProtocolException | WsConnection.ViolationException e) {
-            YaaccLogger.d(getClass().getName(), "protocol error: " + e.getMessage());
+            LibLog.d(getClass().getName(), "protocol error: " + e.getMessage());
             fail(EndReason.PROTOCOL_ERROR);
         } catch (NoiseException e) {
             fail(EndReason.PROTOCOL_ERROR);
@@ -499,11 +501,11 @@ public final class ControllerSession implements ServerControl {
             if (closing) {
                 end(EndReason.CLOSED_BY_APP);
             } else {
-                YaaccLogger.d(getClass().getName(), "connection failed: " + e.getClass().getSimpleName());
+                LibLog.d(getClass().getName(), "connection failed: " + e.getClass().getSimpleName());
                 fail(EndReason.FAILED);
             }
         } catch (RuntimeException e) {
-            YaaccLogger.d(getClass().getName(), "unexpected failure: " + e.getClass().getSimpleName());
+            LibLog.d(getClass().getName(), "unexpected failure: " + e.getClass().getSimpleName());
             fail(EndReason.FAILED);
         } finally {
             SourceUplink source = uplink;
@@ -790,7 +792,7 @@ public final class ControllerSession implements ServerControl {
             try {
                 listener.onChanged(this);
             } catch (RuntimeException e) {
-                YaaccLogger.d(getClass().getName(), "listener failed: " + e.getClass().getSimpleName());
+                LibLog.d(getClass().getName(), "listener failed: " + e.getClass().getSimpleName());
             }
         }
     }
