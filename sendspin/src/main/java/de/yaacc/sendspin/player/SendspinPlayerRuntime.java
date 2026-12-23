@@ -48,11 +48,11 @@ public final class SendspinPlayerRuntime {
         return LOCAL_PATH;
     }
 
-    static void set(SendspinPlayerHost running) {
+    public static void set(SendspinPlayerHost running) {
         host = running;
     }
 
-    static void setPort(int listening) {
+    public static void setPort(int listening) {
         port = listening;
     }
 
