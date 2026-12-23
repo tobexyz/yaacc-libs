@@ -19,6 +19,8 @@ android {
         abortOnError true
         warningsAsErrors false
         checkDependencies false
+        // no androidx dependency in the library: @TargetApi is the annotation of the platform
+        disable 'UseRequiresApi'
     }
     testOptions {
         unitTests.returnDefaultValues = true

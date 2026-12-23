@@ -20,10 +20,12 @@ package de.yaacc.multiroom.codec;
 
 import de.yaacc.multiroom.engine.CodecDrain;
 import de.yaacc.multiroom.engine.DecoderException;
+import android.annotation.TargetApi;
 import android.media.AudioFormat;
 import android.media.MediaCodec;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
+import android.os.Build;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -38,6 +40,10 @@ import java.nio.ByteBuffer;
  * call takes one packet of audio ({@link OggFrameDecoder} cuts the Ogg pages), for the other codecs one chunk. Every call is bounded by short timeouts
  * so the engine thread can not wait for ever; the number of bytes taken out per chunk is limited from the validated
  * rate and channels (not from the FLAC block sizes). Thin glue, not unit tested.
+ *
+ * <p><b>Old Android (4.4, API 19 and 20):</b> there is no {@code MediaCodecList.findDecoderForFormat} (the decoder is made by the type) and
+ * no {@code getInputBuffer}/{@code getOutputBuffer} (the buffer arrays are used, taken anew when the codec says they changed). The
+ * platform of those releases has Vorbis and no FLAC or Opus decoder; the factory then does not find one and uses a software decoder.
  *
  * <p><b>Guesses that need a device:</b> that a chunk of the server holds whole FLAC frames (the encoder's write callback
  * delivers whole frames), that the decoder gives 16 bit PCM (a float output is converted; anything else is refused), that
@@ -65,6 +71,9 @@ final class MediaCodecDecoder implements FrameDecoder {
     private final int maxFrames;
     private MediaCodec codec;
     private boolean floatOutput;
+    /** The buffer arrays of old Android (below API 21); null from API 21 on, where the buffers are asked for by index. */
+    private ByteBuffer[] inputBuffers;
+    private ByteBuffer[] outputBuffers;
 
     private MediaCodecDecoder(String mime, String name, byte[][] specificData, int sampleRate, int channels, int maxFrames) {
         this.mime = mime;
@@ -110,19 +119,51 @@ final class MediaCodecDecoder implements FrameDecoder {
 
     private void start() throws DecoderException {
         MediaFormat format = format();
-        String name = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format);
-        if (name == null) {
+        try {
+            codec = Build.VERSION.SDK_INT >= 21 ? createFor(format) : MediaCodec.createDecoderByType(mime);
+        } catch (IOException | RuntimeException e) {
+            codec = null;
+        }
+        if (codec == null) {
             throw new DecoderException(DecoderException.Reason.UNAVAILABLE, "no " + name + " decoder on this device");
         }
         try {
-            codec = MediaCodec.createByCodecName(name);
             codec.configure(format, null, null, 0);
             codec.start();
-        } catch (IOException | RuntimeException e) {
+            takeBufferArrays();
+        } catch (RuntimeException e) {
             closeQuietly();
             throw new DecoderException(DecoderException.Reason.BAD_HEADER, "the " + name + " decoder could not be started");
         }
         floatOutput = false;
+    }
+
+    /** From Android 5: the decoder that the list names for the format; null if there is none. */
+    @TargetApi(21)
+    private static MediaCodec createFor(MediaFormat format) throws IOException {
+        String codecName = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format);
+        return codecName == null ? null : MediaCodec.createByCodecName(codecName);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void takeBufferArrays() {
+        if (Build.VERSION.SDK_INT < 21) {
+            inputBuffers = codec.getInputBuffers();
+            outputBuffers = codec.getOutputBuffers();
+        } else {
+            inputBuffers = null;
+            outputBuffers = null;
+        }
+    }
+
+    @TargetApi(21)
+    private static ByteBuffer inputBufferOf(MediaCodec codec, int index) {
+        return codec.getInputBuffer(index);
+    }
+
+    @TargetApi(21)
+    private static ByteBuffer outputBufferOf(MediaCodec codec, int index) {
+        return codec.getOutputBuffer(index);
     }
 
     @Override
@@ -138,7 +179,7 @@ final class MediaCodecDecoder implements FrameDecoder {
             if (index < 0) {
                 throw new DecoderException(DecoderException.Reason.DECODE_FAILED, "decoder busy");
             }
-            ByteBuffer input = codec.getInputBuffer(index);
+            ByteBuffer input = inputBuffers == null ? inputBufferOf(codec, index) : inputBuffers[index];
             if (input == null || input.capacity() < payload.length) {
                 codec.queueInputBuffer(index, 0, 0, 0, 0); // give the buffer back
                 throw new DecoderException(DecoderException.Reason.OVERSIZED, "chunk larger than the decoder buffer");
@@ -172,6 +213,10 @@ final class MediaCodecDecoder implements FrameDecoder {
                         if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                             return new CodecDrain.Step(CodecDrain.Kind.FORMAT_CHANGED, 0, -1, null);
                         }
+                        if (index == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED && outputBuffers != null) {
+                            outputBuffers = refreshedOutputBuffers(current); // old Android: the array is a new one
+                            return new CodecDrain.Step(CodecDrain.Kind.AGAIN, 0, -1, null);
+                        }
                         if (index == MediaCodec.INFO_TRY_AGAIN_LATER) {
                             return new CodecDrain.Step(CodecDrain.Kind.TRY_AGAIN, 0, -1, null);
                         }
@@ -180,7 +225,7 @@ final class MediaCodecDecoder implements FrameDecoder {
 
                     @Override
                     public byte[] copy(CodecDrain.Step step) {
-                        ByteBuffer buffer = current.getOutputBuffer(step.getIndex());
+                        ByteBuffer buffer = outputBuffers == null ? outputBufferOf(current, step.getIndex()) : outputBuffers[step.getIndex()];
                         byte[] piece = new byte[step.getSize()];
                         if (buffer != null) {
                             buffer.position((Integer) step.getHandle());
@@ -206,9 +251,15 @@ final class MediaCodecDecoder implements FrameDecoder {
         return pcm;
     }
 
+    @SuppressWarnings("deprecation")
+    private static ByteBuffer[] refreshedOutputBuffers(MediaCodec current) {
+        return current.getOutputBuffers();
+    }
+
     private void checkOutputFormat(MediaFormat format) throws DecoderException {
-        int encoding = format.containsKey(MediaFormat.KEY_PCM_ENCODING) ? format.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                : AudioFormat.ENCODING_PCM_16BIT;
+        // the key is from Android 7; before it the output is 16 bit
+        int encoding = Build.VERSION.SDK_INT >= 24 && format.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                ? format.getInteger(MediaFormat.KEY_PCM_ENCODING) : AudioFormat.ENCODING_PCM_16BIT;
         if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
             floatOutput = true;
         } else if (encoding == AudioFormat.ENCODING_PCM_16BIT) {

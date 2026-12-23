@@ -18,10 +18,13 @@
  */
 package de.yaacc.multiroom.engine;
 
+import android.annotation.TargetApi;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioTimestamp;
 import android.media.AudioTrack;
+import android.os.Build;
 
 
 /**
@@ -36,6 +39,11 @@ import android.media.AudioTrack;
  * minimum level (the whole buffer by default; Android 12 can lower it, {@code setStartThresholdInFrames}). The adapter
  * lowers it where it can and tells the engine the level ({@link #startThresholdFrames()}), which writes that much silence
  * before it expects a position.
+ *
+ * <p><b>Old Android.</b> The library runs down to Android 4.4 (API 19). Below Android 6 there is no {@code AudioTrack.Builder}, no
+ * non-blocking write and no {@code getBufferSizeInFrames}: the track is made with the old constructor, a write is limited to the free room
+ * of the buffer ({@link WriteLimit}) so that it never blocks, and the sizes are the ones asked for. Newer calls are used where the
+ * device has them and are left out (underrun count, volume call) below that.
  */
 public final class AudioTrackSink extends StreamingSink {
 
@@ -50,9 +58,19 @@ public final class AudioTrackSink extends StreamingSink {
     private static final class AndroidTrack implements TrackPort {
         private final AudioTimestamp timestamp = new AudioTimestamp();
         private final AudioTrack track;
+        private final int requestedBufferBytes;
+        private final int frameBytes;
+        /** Frames handed to the track, counted for the blocking write of old Android (see {@link WriteLimit}). */
+        private long writtenFrames;
 
-        private AndroidTrack(AudioTrack track) {
+        private AndroidTrack(AudioTrack track, int requestedBufferBytes, int frameBytes) {
             this.track = track;
+            this.requestedBufferBytes = requestedBufferBytes;
+            this.frameBytes = frameBytes;
+        }
+
+        private int capacityFrames() {
+            return Build.VERSION.SDK_INT >= 24 ? track.getBufferCapacityInFrames() : bufferFrames();
         }
 
         static TrackPort open(SinkFormat wanted) throws AudioSinkException {
@@ -62,20 +80,10 @@ public final class AudioTrackSink extends StreamingSink {
                 throw new AudioSinkException(AudioSinkException.Reason.FORMAT_REFUSED, "the device refuses this format");
             }
             int wantedBytes = (int) ((long) wanted.getSampleRate() * wanted.getFrameBytes() * BUFFER_MS / 1000L);
+            int bufferBytes = Math.max(minBytes, wantedBytes);
             AudioTrack created;
             try {
-                created = new AudioTrack.Builder()
-                        .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                        .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .setSampleRate(wanted.getSampleRate()).setChannelMask(mask).build())
-                        .setBufferSizeInBytes(Math.max(minBytes, wantedBytes))
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        // Deliberately the deep-buffer output (also what the platform picks for a media track on the phone
-                        // of the owner, mFlags 0x8): this is a stream of seconds of delay, not a game. The deep-buffer
-                        // mixer has its own latency (128 ms there); the engine keeps more than that queued.
-                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
-                        .build();
+                created = Build.VERSION.SDK_INT >= 23 ? openWithBuilder(wanted, mask, bufferBytes) : openLegacy(wanted, mask, bufferBytes);
             } catch (UnsupportedOperationException | IllegalArgumentException e) {
                 throw new AudioSinkException(AudioSinkException.Reason.OPEN_FAILED, "the output could not be created");
             }
@@ -83,7 +91,32 @@ public final class AudioTrackSink extends StreamingSink {
                 created.release();
                 throw new AudioSinkException(AudioSinkException.Reason.OPEN_FAILED, "the output did not initialise");
             }
-            return new AndroidTrack(created);
+            return new AndroidTrack(created, bufferBytes, wanted.getFrameBytes());
+        }
+
+        @TargetApi(23)
+        private static AudioTrack openWithBuilder(SinkFormat wanted, int mask, int bufferBytes) {
+            AudioTrack.Builder builder = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(wanted.getSampleRate()).setChannelMask(mask).build())
+                    .setBufferSizeInBytes(bufferBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM);
+            if (Build.VERSION.SDK_INT >= 26) {
+                // Deliberately the deep-buffer output (also what the platform picks for a media track on the phone
+                // of the owner, mFlags 0x8): this is a stream of seconds of delay, not a game. The deep-buffer
+                // mixer has its own latency (128 ms there); the engine keeps more than that queued.
+                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING);
+            }
+            return builder.build();
+        }
+
+        /** Android 4.4 to 5.1: no builder; the stream type gives the same routing as the media usage. */
+        @SuppressWarnings("deprecation")
+        private static AudioTrack openLegacy(SinkFormat wanted, int mask, int bufferBytes) {
+            return new AudioTrack(AudioManager.STREAM_MUSIC, wanted.getSampleRate(), mask, AudioFormat.ENCODING_PCM_16BIT, bufferBytes,
+                    AudioTrack.MODE_STREAM);
         }
 
         @Override
@@ -102,13 +135,13 @@ public final class AudioTrackSink extends StreamingSink {
                         break;
                 }
             }
-            return "performance mode " + mode + ", buffer size " + track.getBufferSizeInFrames() + " of capacity "
-                    + track.getBufferCapacityInFrames() + " frames";
+            return "performance mode " + mode + ", buffer size " + bufferFrames() + " of capacity "
+                    + capacityFrames() + " frames";
         }
 
         @Override
         public int bufferFrames() {
-            return track.getBufferSizeInFrames();
+            return Build.VERSION.SDK_INT >= 23 ? track.getBufferSizeInFrames() : requestedBufferBytes / frameBytes;
         }
 
         @Override
@@ -116,14 +149,14 @@ public final class AudioTrackSink extends StreamingSink {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 return track.getStartThresholdInFrames();
             }
-            return track.getBufferSizeInFrames(); // device specific below Android 12: assume the whole buffer
+            return bufferFrames(); // device specific below Android 12: assume the whole buffer
         }
 
         @Override
         public int requestStartThresholdFrames(int frames) {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 try {
-                    return track.setStartThresholdInFrames(Math.max(1, Math.min(frames, track.getBufferCapacityInFrames())));
+                    return track.setStartThresholdInFrames(Math.max(1, Math.min(frames, capacityFrames())));
                 } catch (IllegalArgumentException | IllegalStateException refused) {
                     return track.getStartThresholdInFrames();
                 }
@@ -133,9 +166,27 @@ public final class AudioTrackSink extends StreamingSink {
 
         @Override
         public int write(byte[] data, int offset, int length) throws AudioSinkException {
-            int took = track.write(data, offset, length, AudioTrack.WRITE_NON_BLOCKING);
+            int took = Build.VERSION.SDK_INT >= 23 ? writeNonBlocking(data, offset, length) : writeLimited(data, offset, length);
             if (took < 0) {
                 throw new AudioSinkException(AudioSinkException.Reason.WRITE_FAILED, "write failed (" + took + ")");
+            }
+            return took;
+        }
+
+        @TargetApi(23)
+        private int writeNonBlocking(byte[] data, int offset, int length) {
+            return track.write(data, offset, length, AudioTrack.WRITE_NON_BLOCKING);
+        }
+
+        /** Below Android 6 a write blocks when the buffer is full; only what fits is handed over, so it never does. */
+        private int writeLimited(byte[] data, int offset, int length) {
+            int allowed = WriteLimit.allowedBytes(writtenFrames, headPosition(), bufferFrames(), frameBytes, length);
+            if (allowed == 0) {
+                return 0;
+            }
+            int took = track.write(data, offset, allowed);
+            if (took > 0) {
+                writtenFrames += took / frameBytes;
             }
             return took;
         }
@@ -154,6 +205,7 @@ public final class AudioTrackSink extends StreamingSink {
             try {
                 track.pause(); // flush() only works on a paused or stopped track
                 track.flush();
+                writtenFrames = headPosition(); // nothing is queued now, whether or not the head went back to zero
             } catch (IllegalStateException ignored) {
                 // a dead track fails the next write, which the engine reports
             }
@@ -186,12 +238,21 @@ public final class AudioTrackSink extends StreamingSink {
 
         @Override
         public int underrunCount() {
-            return track.getUnderrunCount();
+            return Build.VERSION.SDK_INT >= 24 ? track.getUnderrunCount() : 0; // not counted below Android 7
         }
 
         @Override
         public void setGain(float gain) {
-            track.setVolume(gain);
+            if (Build.VERSION.SDK_INT >= 21) {
+                track.setVolume(gain);
+            } else {
+                setStereoVolume(gain);
+            }
+        }
+
+        @SuppressWarnings("deprecation")
+        private void setStereoVolume(float gain) {
+            track.setStereoVolume(gain, gain);
         }
 
         @Override
