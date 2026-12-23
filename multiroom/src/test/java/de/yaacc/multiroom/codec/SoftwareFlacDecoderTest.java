@@ -379,6 +379,32 @@ public class SoftwareFlacDecoderTest {
     }
 
     @Test
+    public void an_escape_of_one_bit_and_of_31_bits_per_sample_is_read_signed() throws Exception {
+        int[] one = new int[32];
+        for (int i = 0; i < one.length; i++) {
+            one[i] = (i % 3 == 0) ? -1 : 0; // one signed bit holds -1 and 0
+        }
+        byte[] frame = FlacFrameWriter.frame(header(32, 0, 16), FlacFrameWriter.fixed(0, one, 16, 0,
+                Residual.explicit(0, 0, new int[]{-1}, new int[]{1})));
+        assertArrayEquals(one, core(decoder(48000, 1, 16), frame));
+        int[] wide = new int[16];
+        for (int i = 0; i < wide.length; i++) {
+            wide[i] = (i % 2 == 0 ? 1 : -1) * (8000000 - 1000 * i);
+        }
+        frame = FlacFrameWriter.frame(header(16, 0, 24), FlacFrameWriter.fixed(0, wide, 24, 0, Residual.explicit(1, 0, new int[]{-1}, new int[]{31})));
+        assertArrayEquals(wide, core(decoder(48000, 1, 24), frame));
+    }
+
+    @Test
+    public void samples_that_leave_the_24_bit_range_are_clipped_not_wrapped() throws Exception {
+        // a predictor can restore a value beyond 24 bit (a bad encoder): the output is clipped to the 16 bit range in both directions
+        int[] s = {0, 9000000, -9000000, 8388607, -8388608, -8388800, 8388990};
+        byte[] frame = FlacFrameWriter.frame(header(7, 0, 24), FlacFrameWriter.fixed(1, s, 24, 0, rice()));
+        short[] out = FlacTestFiles.shorts(decoder(48000, 1, 24).decode(frame));
+        assertArrayEquals(new short[]{0, 32767, -32768, 32767, -32768, -32768, 32767}, out);
+    }
+
+    @Test
     public void a_partition_order_that_does_not_divide_the_block_is_refused() throws Exception {
         // block of 100 with 8 partitions (100 is not divisible by 8)
         int[] s = wave(100, 1000, 0.2);
@@ -553,7 +579,7 @@ public class SoftwareFlacDecoderTest {
     @Test
     public void reserved_subframe_types_and_a_predictor_longer_than_the_block_are_refused() throws Exception {
         SoftwareFlacDecoder d = decoder(48000, 1, 16);
-        for (int type : new int[]{2, 3, 4, 5, 6, 7, 16, 17, 31}) { // the reserved types
+        for (int type : new int[]{2, 3, 4, 5, 6, 7, 13, 14, 15, 16, 17, 20, 24, 30, 31}) { // the reserved types
             Bits sub = new Bits();
             sub.bit(0).write(type, 6).bit(0).write(0, 64);
             expectFault(d, FlacFrameWriter.frame(header(16, 0, 16), sub), SoftwareFlacDecoder.Fault.SUBFRAME);

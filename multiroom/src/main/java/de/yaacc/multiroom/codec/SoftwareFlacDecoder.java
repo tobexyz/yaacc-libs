@@ -169,8 +169,7 @@ public final class SoftwareFlacDecoder implements FrameDecoder {
         int pos = 0;
         while (pos < length) {
             try {
-                int used = decodeFrame(payload, pos, length);
-                budget -= Math.max(scanned, MIN_ATTEMPT_COST);
+                int used = decodeFrame(payload, pos, length); // a frame is read once: only the attempts that fail are charged to the budget
                 totalFrames += blockSize;
                 if (totalFrames > maxFrames) {
                     throw new DecoderException(DecoderException.Reason.OVERSIZED, "chunk larger than the decoder takes");
